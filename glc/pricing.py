@@ -80,6 +80,8 @@ def estimate_usd(
     pricing.yaml, which holds v3's numbers verbatim — so existing reports are
     byte-identical. With `model` supplied you get the per-model rate.
     """
+    if not provider:
+        return 0.0
     table = _p.load_pricing()
     if model is None:
         entry = table.providers.get(_p._base_provider(provider))
