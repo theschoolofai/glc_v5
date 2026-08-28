@@ -6,13 +6,21 @@ import argparse
 import os
 import sys
 
+#: The gateway holds every provider credential and serves `/v1/chat`, the
+#: budget controls and the operator dashboards without a data-plane token, so
+#: it is only safe on the loopback interface. README, docs/ARCHITECTURE.md and
+#: the SSRF guard all already assume this. Reaching it from another machine is
+#: a deliberate act: pass `--host` or set `GLC_HOST`, and put an authenticating
+#: proxy in front.
+DEFAULT_HOST = "127.0.0.1"
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="glc")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_serve = sub.add_parser("serve", help="boot the gateway")
-    p_serve.add_argument("--host", default=os.getenv("GLC_HOST", "0.0.0.0"))
+    p_serve.add_argument("--host", default=os.getenv("GLC_HOST", DEFAULT_HOST))
     p_serve.add_argument("--port", type=int, default=int(os.getenv("GLC_PORT", "8111")))
     p_serve.add_argument("--reload", action="store_true")
 
