@@ -782,6 +782,13 @@ async def chat(req: ChatRequest, request: Request):
                     async def gen():
                         try:
                             agg = []
+                            # A streamed call costs exactly what the same call
+                            # costs unstreamed. The provider reports its counts
+                            # in one trailing sentinel chunk; without reading it
+                            # every stream was metered at zero, so it never
+                            # reached the ledger or the budget controller.
+                            usage = _meter.Usage()
+                            stream_model = req.model or provider.model
                             async for chunk in provider.stream(
                                 messages,
                                 max_tokens=req.max_tokens,
@@ -794,6 +801,12 @@ async def chat(req: ChatRequest, request: Request):
                                 system_blocks=system_blocks,
                                 cache_system=bool(req.cache_system),
                             ):
+                                reported = P.parse_usage_chunk(chunk)
+                                if reported is not None:
+                                    # Accounting, not content — never forwarded.
+                                    usage = _meter.Usage.from_provider_result(reported)
+                                    stream_model = reported.get("model") or stream_model
+                                    continue
                                 agg.append(chunk)
                                 if chunk.startswith("[[TOOL_CALL_DELTA]]"):
                                     yield f"data: {json.dumps({'provider': name, 'tool_call_delta': chunk[len('[[TOOL_CALL_DELTA]] ') :]})}\n\n"
@@ -801,11 +814,16 @@ async def chat(req: ChatRequest, request: Request):
                                     yield f"data: {json.dumps({'provider': name, 'delta': chunk})}\n\n"
                             text = "".join(agg)
                             latency = int((time.time() - t0) * 1000)
-                            meter.record(
+                            # Same rate bookkeeping the non-streaming path does,
+                            # so a stream also counts against TPM.
+                            rtr.state[name].tokens_today += usage.total
+                            rtr.state[name].tokens_minute.append((time.time(), usage.total))
+                            record = meter.record(
                                 provider=name,
-                                model=req.model or provider.model,
+                                model=stream_model,
                                 principal=principal,
-                                usage=_meter.Usage(),
+                                usage=usage,
+                                batch=bool(req.batch),
                                 latency_ms=latency,
                                 status="ok",
                                 prompt_chars=len(prompt_text),
@@ -816,7 +834,15 @@ async def chat(req: ChatRequest, request: Request):
                                 role=req.auto_route,
                                 tier=tier,
                             )
-                            yield f"data: {json.dumps({'done': True, 'provider': name})}\n\n"
+                            done = {
+                                "done": True,
+                                "provider": name,
+                                "model": stream_model,
+                                "input_tokens": usage.input_tokens,
+                                "output_tokens": usage.output_tokens,
+                                "cost": record.cost_breakdown,
+                            }
+                            yield f"data: {json.dumps(done)}\n\n"
                         except Exception as e:
                             meter.record(
                                 provider=name,
