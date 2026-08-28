@@ -50,8 +50,8 @@ def test_gemini_cache_import_path_is_unchanged():
     cache.py becoming a package."""
     c = GeminiCache(ttl_seconds=300)
     assert c.ttl == 300
-    assert GeminiCache._key("m", "text") == GeminiCache._key("m", "text")
-    assert GeminiCache._key("m", "a") != GeminiCache._key("m", "b")
+    assert GeminiCache._key("k", "m", "text") == GeminiCache._key("k", "m", "text")
+    assert GeminiCache._key("k", "m", "a") != GeminiCache._key("k", "m", "b")
 
 
 # ── cosine ──────────────────────────────────────────────────────────────────
