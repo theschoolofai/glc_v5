@@ -202,4 +202,7 @@ async def healthz():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("glc.main:app", host="0.0.0.0", port=PORT, reload=False)
+    from glc.cli import DEFAULT_HOST
+
+    # Loopback for the same reason `glc serve` uses it — see glc/cli.py.
+    uvicorn.run("glc.main:app", host=os.getenv("GLC_HOST", DEFAULT_HOST), port=PORT, reload=False)
