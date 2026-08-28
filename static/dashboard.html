@@ -127,6 +127,14 @@ function barClass(used, limit) {
   if (p > 0.6) return 'warn';
   return '';
 }
+// Everything below builds HTML with template strings, and some of the values
+// come off the ledger, which any caller can write into (a model name, a
+// provider name, a provider's error text). Escape before interpolating —
+// static/observability.html carries the same helper for the same reason.
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+
 function capPills(caps) {
   const items = [['tools','tools'],['caching','cache'],['reasoning','think'],['structured','struct'],['parallel_tools','parallel']];
   return items.map(([k,label]) => `<span class="pill ${caps[k] ? 'cap' : 'capx'}">${label}</span>`).join('');
@@ -156,10 +164,10 @@ async function refresh() {
     const card = document.createElement('div');
     card.className = 'card';
     const cdLeft = s.cooldown_remaining > 0 ? ` <span class="pill err">cooldown ${s.cooldown_remaining.toFixed(1)}s</span>` : '';
-    const boLeft = s.backoff_remaining > 0 ? ` <span class="pill err" title="${s.backoff_reason}">backoff ${s.backoff_remaining.toFixed(0)}s</span>` : '';
+    const boLeft = s.backoff_remaining > 0 ? ` <span class="pill err" title="${esc(s.backoff_reason)}">backoff ${s.backoff_remaining.toFixed(0)}s</span>` : '';
     card.innerHTML = `
-      <div class="name">${name}${cdLeft}${boLeft}</div>
-      <div class="model">${s.model}</div>
+      <div class="name">${esc(name)}${cdLeft}${boLeft}</div>
+      <div class="model">${esc(s.model)}</div>
       <div class="caps-row">${capPills(caps)}</div>
       <div style="margin-top:10px;">
         <div class="row"><span>RPM</span><b>${s.rpm_used} / ${s.rpm_limit}</b></div>
@@ -208,10 +216,10 @@ async function refreshRouters() {
     card.className = 'card';
     card.style.borderLeft = '3px solid var(--accent)';
     const cdLeft = s.cooldown_remaining > 0 ? ` <span class="pill err">cooldown ${s.cooldown_remaining.toFixed(1)}s</span>` : '';
-    const boLeft = s.backoff_remaining > 0 ? ` <span class="pill err" title="${s.backoff_reason}">backoff ${s.backoff_remaining.toFixed(0)}s</span>` : '';
+    const boLeft = s.backoff_remaining > 0 ? ` <span class="pill err" title="${esc(s.backoff_reason)}">backoff ${s.backoff_remaining.toFixed(0)}s</span>` : '';
     card.innerHTML = `
-      <div class="name">${name} <span class="pill cap">router</span>${cdLeft}${boLeft}</div>
-      <div class="model">${s.model}</div>
+      <div class="name">${esc(name)} <span class="pill cap">router</span>${cdLeft}${boLeft}</div>
+      <div class="model">${esc(s.model)}</div>
       <div style="margin-top:10px;">
         <div class="row"><span>RPM</span><b>${s.rpm_used} / ${s.rpm_limit}</b></div>
         <div class="bar"><div class="${barClass(s.rpm_used, s.rpm_limit)}" style="width:${Math.min(100, s.rpm_used/s.rpm_limit*100)}%"></div></div>
@@ -236,7 +244,7 @@ async function refreshEmbedders() {
   try { r = await fetch('/v1/embedders').then(x => x.json()); }
   catch (e) { return; }
   document.getElementById('embed-order').innerHTML =
-    `<b>${r.order.join(' → ')}</b> · fixed dim <b>${r.fixed_dim}</b> · max input <b>${r.max_input_chars}</b> chars · backoff ${r.backoff_steps_s.join(' → ')}s`;
+    `<b>${esc(r.order.join(' → '))}</b> · fixed dim <b>${esc(r.fixed_dim)}</b> · max input <b>${esc(r.max_input_chars)}</b> chars · backoff ${esc(r.backoff_steps_s.join(' → '))}s`;
   const grid = document.getElementById('embedders');
   grid.innerHTML = '';
   Object.keys(r.live).forEach(name => {
@@ -250,10 +258,10 @@ async function refreshEmbedders() {
     const cdPill = s.cooldown_remaining > 0
       ? ` <span class="pill err">cooldown ${s.cooldown_remaining.toFixed(1)}s</span>` : '';
     const boPill = s.backoff_remaining > 0
-      ? ` <span class="pill err" title="${s.backoff_reason}">backoff ${s.backoff_remaining.toFixed(0)}s (step ${s.backoff_step})</span>` : '';
+      ? ` <span class="pill err" title="${esc(s.backoff_reason)}">backoff ${s.backoff_remaining.toFixed(0)}s (step ${esc(s.backoff_step)})</span>` : '';
     card.innerHTML = `
-      <div class="name">${name}${cdPill}${boPill}</div>
-      <div class="model">${r.models[name]}</div>
+      <div class="name">${esc(name)}${cdPill}${boPill}</div>
+      <div class="model">${esc(r.models[name])}</div>
       <div style="margin-top:10px;">
         <div class="row"><span>RPM</span><b>${rpmLabel}</b></div>
         <div class="bar"><div class="${barClass(s.rpm_used, s.rpm_limit || 99999)}" style="width:${rpmPct}%"></div></div>
@@ -281,22 +289,22 @@ async function loadCalls() {
     const role = c.call_role || 'worker';
     const isRouter = role.startsWith('router');
     const roleBadge = isRouter
-      ? `<span class="pill cap" style="background:rgba(163,113,247,0.2);color:var(--accent)">${role.replace('router_','rt:')}</span>`
+      ? `<span class="pill cap" style="background:rgba(163,113,247,0.2);color:var(--accent)">${esc(role.replace('router_','rt:'))}</span>`
       : `<span class="pill ok">worker</span>`;
-    const tier = c.router_decision ? `<span class="badge">${c.router_decision}</span>` : '—';
+    const tier = c.router_decision ? `<span class="badge">${esc(c.router_decision)}</span>` : '—';
     tr.innerHTML = `
       <td>${dt}</td>
       <td>${roleBadge}</td>
-      <td class="prov">${c.provider}</td>
-      <td>${c.model}</td>
-      <td class="${c.status === 'ok' ? 'ok' : 'err'}">${c.status}</td>
+      <td class="prov">${esc(c.provider)}</td>
+      <td>${esc(c.model)}</td>
+      <td class="${c.status === 'ok' ? 'ok' : 'err'}">${esc(c.status)}</td>
       <td>${c.input_tokens || 0}</td>
       <td>${c.output_tokens || 0}</td>
       <td>${tier}</td>
-      <td>${c.tool_calls || 0}${c.tool_dialect ? ' <span class="badge">'+c.tool_dialect+'</span>' : ''}</td>
+      <td>${c.tool_calls || 0}${c.tool_dialect ? ' <span class="badge">'+esc(c.tool_dialect)+'</span>' : ''}</td>
       <td>${c.latency_ms}ms</td>
-      <td>${c.override || '—'}</td>
-      <td class="err-msg" title="${(c.error || '') + (c.attempted ? ' | attempted: ' + c.attempted : '')}">${c.error || (c.attempted || '—')}</td>
+      <td>${esc(c.override || '—')}</td>
+      <td class="err-msg" title="${esc((c.error || '') + (c.attempted ? ' | attempted: ' + c.attempted : ''))}">${esc(c.error || (c.attempted || '—'))}</td>
     `;
     tb.appendChild(tr);
   });
