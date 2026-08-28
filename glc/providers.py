@@ -171,6 +171,44 @@ def _flatten_system(system_blocks) -> tuple[str, list[dict], bool]:
     return "\n".join(parts), blocks, has_cache
 
 
+#: Sentinel chunk a `stream()` emits once, last, to report what the call used.
+#: Streaming yields plain text, so there was nowhere for token counts to travel
+#: and every streamed call was metered at zero — invisible to the ledger and to
+#: the budget controller. This rides the same channel as [[TOOL_CALL_DELTA]]:
+#: `/v1/chat` consumes it and never forwards it to the client.
+USAGE_CHUNK_PREFIX = "[[USAGE]] "
+
+
+def _usage_chunk(
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    model: str | None = None,
+) -> str:
+    """Serialise a stream's usage into the sentinel chunk."""
+    return USAGE_CHUNK_PREFIX + json.dumps(
+        {
+            "input_tokens": int(input_tokens or 0),
+            "output_tokens": int(output_tokens or 0),
+            "cache_read_input_tokens": int(cache_read_tokens or 0),
+            "cache_creation_input_tokens": int(cache_write_tokens or 0),
+            "model": model,
+        }
+    )
+
+
+def parse_usage_chunk(chunk: str) -> dict | None:
+    """The inverse of `_usage_chunk`. Returns None for an ordinary text chunk."""
+    if not chunk.startswith(USAGE_CHUNK_PREFIX):
+        return None
+    try:
+        payload = json.loads(chunk[len(USAGE_CHUNK_PREFIX) :])
+    except (ValueError, TypeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def _empty_result(model: str) -> dict:
     return {
         "text": "",
@@ -244,6 +282,16 @@ class BaseProvider:
         )
         if result["text"]:
             yield result["text"]
+        # This fallback ran a full non-streaming call, so the real counts are
+        # right here. Reporting them is what keeps the ledger honest for the
+        # providers that use it (Gemini, Ollama).
+        yield _usage_chunk(
+            input_tokens=result.get("input_tokens", 0),
+            output_tokens=result.get("output_tokens", 0),
+            cache_read_tokens=result.get("cache_read_input_tokens", 0),
+            cache_write_tokens=result.get("cache_creation_input_tokens", 0),
+            model=result.get("model"),
+        )
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -608,28 +656,60 @@ class OpenAICompatProvider(BaseProvider):
                 body["tool_choice"] = tool_choice if isinstance(tool_choice, (str, dict)) else "auto"
         self._apply_response_format(body, response_format)
         self._apply_reasoning(body, reasoning, m)
+        # Ask for the token counts. Without this the server streams text and
+        # never says what it billed, so the call lands in the ledger as free.
+        body["stream_options"] = {"include_usage": True}
+
+        usage: dict = {}
+        response_model: str | None = None
         async with httpx.AsyncClient(timeout=180) as c:
-            async with c.stream(
-                "POST", f"{self.base_url}/chat/completions", headers=self._headers(), json=body
-            ) as r:
-                if r.status_code != 200:
-                    text = (await r.aread()).decode("utf-8", "ignore")[:300]
-                    raise ProviderError(f"{self.name} HTTP {r.status_code}: {text}", status=r.status_code)
-                async for line in r.aiter_lines():
-                    if not line or not line.startswith("data: "):
-                        continue
-                    payload = line[6:]
-                    if payload.strip() == "[DONE]":
-                        return
-                    try:
-                        d = json.loads(payload)
-                        delta = d["choices"][0].get("delta", {})
+            for attempt in range(2):
+                async with c.stream(
+                    "POST", f"{self.base_url}/chat/completions", headers=self._headers(), json=body
+                ) as r:
+                    if r.status_code != 200:
+                        text = (await r.aread()).decode("utf-8", "ignore")[:300]
+                        # Same healing pattern chat() uses: a server that does
+                        # not know `stream_options` says so, and we drop it and
+                        # retry rather than failing a stream that would work.
+                        if attempt == 0 and r.status_code == 400 and "stream_options" in text:
+                            body.pop("stream_options", None)
+                            continue
+                        raise ProviderError(
+                            f"{self.name} HTTP {r.status_code}: {text}", status=r.status_code
+                        )
+                    async for line in r.aiter_lines():
+                        if not line or not line.startswith("data: "):
+                            continue
+                        payload = line[6:]
+                        if payload.strip() == "[DONE]":
+                            break
+                        try:
+                            d = json.loads(payload)
+                        except ValueError:
+                            continue
+                        # The usage chunk arrives last and carries an empty
+                        # `choices` list, so read it before touching choices.
+                        if isinstance(d.get("usage"), dict):
+                            usage = d["usage"]
+                        response_model = d.get("model") or response_model
+                        try:
+                            delta = d["choices"][0].get("delta", {})
+                        except (IndexError, KeyError, TypeError):
+                            continue
                         if delta.get("content"):
                             yield delta["content"]
                         if delta.get("tool_calls"):
                             yield "[[TOOL_CALL_DELTA]] " + json.dumps(delta["tool_calls"])
-                    except Exception:
-                        continue
+                break
+
+        details = usage.get("prompt_tokens_details") or {}
+        yield _usage_chunk(
+            input_tokens=usage.get("prompt_tokens", 0) or 0,
+            output_tokens=usage.get("completion_tokens", 0) or 0,
+            cache_read_tokens=details.get("cached_tokens", 0) or 0,
+            model=response_model or m,
+        )
 
 
 class GroqProvider(OpenAICompatProvider):
