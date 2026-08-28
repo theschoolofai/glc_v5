@@ -798,13 +798,18 @@ class GeminiProvider(BaseProvider):
         cache_name = None
         cache_create_tokens = 0
         cache_read_tokens = 0
+        # A character-count stand-in, used only if the response comes back
+        # without `cachedContentTokenCount`. It must never displace the real
+        # figure: this number is priced and written to the ledger.
+        estimated_cache_read_tokens = 0
         if cacheable_text and len(cacheable_text) > 1000:
             cache_name, cache_create_tokens = await self.cache_store.get_or_create(
                 self.api_key, m, cacheable_text, self.base_url
             )
             if cache_name and cache_create_tokens == 0:
-                # Reused an existing cache entry — count its tokens as cache_read.
-                cache_read_tokens = len(cacheable_text) // 4
+                # Reused an existing cache entry, so this call reads cached
+                # tokens. How many, the response will say.
+                estimated_cache_read_tokens = len(cacheable_text) // 4
 
         body: dict[str, Any] = {
             "contents": self._translate_messages(messages),
@@ -864,7 +869,7 @@ class GeminiProvider(BaseProvider):
                         if system_text:
                             body["systemInstruction"] = {"parts": [{"text": system_text}]}
                         cache_name = None
-                        cache_read_tokens = 0
+                        estimated_cache_read_tokens = 0
                     r = await c.post(url, json=body)
                 if r.status_code != 200:
                     raise ProviderError(
@@ -896,9 +901,13 @@ class GeminiProvider(BaseProvider):
             usage = d.get("usageMetadata") or {}
             in_tok = usage.get("promptTokenCount", 0) or 0
             out_tok = usage.get("candidatesTokenCount", 0) or 0
-            cached_tok = usage.get("cachedContentTokenCount", 0) or 0
-            if cached_tok and not cache_read_tokens:
-                cache_read_tokens = cached_tok
+            # Gemini's own count is what was billed, and a reported zero is a
+            # real answer ("the cache was not used"), not a missing one. The
+            # estimate stands in only when the field is absent entirely.
+            cached_tok = usage.get("cachedContentTokenCount")
+            cache_read_tokens = (
+                int(cached_tok or 0) if cached_tok is not None else estimated_cache_read_tokens
+            )
             stop = (cands[0].get("finishReason") or "STOP").upper()
             stop_norm = (
                 "tool_use" if tool_calls_out else ("max_tokens" if stop == "MAX_TOKENS" else "end_turn")
