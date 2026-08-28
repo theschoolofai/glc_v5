@@ -15,7 +15,14 @@ import httpx
 
 
 class GeminiCache:
-    """Maps SHA-256(system_text) -> (cache_resource_name, expires_at)."""
+    """Maps SHA-256(api_key, model, system_text) -> (cache_resource_name, expires_at).
+
+    One instance is shared by every provider in the gateway, including each
+    numbered key of the Gemini pool. A `cachedContents` resource belongs to the
+    project of the key that created it, so the key has to be part of the
+    identity of a cache entry — otherwise `gemini_2` reuses a handle minted by
+    `gemini_1` and Gemini rejects the call.
+    """
 
     def __init__(self, ttl_seconds: int = 300):
         self.ttl = ttl_seconds
@@ -23,8 +30,12 @@ class GeminiCache:
         self._lock = asyncio.Lock()
 
     @staticmethod
-    def _key(model: str, text: str) -> str:
+    def _key(api_key: str, model: str, text: str) -> str:
+        # The key is hashed in, never stored: this dict must not become a
+        # second place credentials live.
         h = hashlib.sha256()
+        h.update((api_key or "").encode())
+        h.update(b"\x00")
         h.update(model.encode())
         h.update(b"\x00")
         h.update(text.encode())
@@ -36,7 +47,7 @@ class GeminiCache:
         """Returns (cache_resource_name|None, cache_creation_input_tokens).
         cache_creation_input_tokens is non-zero only when we mint a fresh entry.
         """
-        key = self._key(model, text)
+        key = self._key(api_key, model, text)
         now = time.time()
         async with self._lock:
             if key in self._store:
