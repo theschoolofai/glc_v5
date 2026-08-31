@@ -21,6 +21,11 @@ from pathlib import Path
 
 DEFAULT_DIR = Path(os.path.expanduser("~/.glc"))
 CODE_TTL_SECONDS = 5 * 60
+CODE_ISSUE_ATTEMPTS = 32
+
+
+class PairingCodeSpaceExhausted(RuntimeError):
+    """No unused six-digit code could be drawn for a pairing request."""
 
 
 def _resolve_path() -> str:
@@ -84,16 +89,41 @@ class PairingStore:
         *,
         requested_trust_level: str = "user_paired",
     ) -> tuple[str, float]:
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        expires_at = time.time() + CODE_TTL_SECONDS
-        with _conn() as c:
+        now = time.time()
+        expires_at = now + CODE_TTL_SECONDS
+        with self._lock, _conn() as c:
+            # Reclaim the code space held by codes nobody can confirm anymore.
+            c.execute("DELETE FROM pending_codes WHERE expires_at < ?", (now,))
+            # Latest pending code wins for a given user; drop their earlier one
+            # so it stops occupying a code.
             c.execute(
-                """INSERT OR REPLACE INTO pending_codes
-                   (code, channel, channel_user_id, user_handle,
-                    requested_trust_level, expires_at) VALUES (?,?,?,?,?,?)""",
-                (code, channel, channel_user_id, user_handle, requested_trust_level, expires_at),
+                "DELETE FROM pending_codes WHERE channel=? AND channel_user_id=?",
+                (channel, channel_user_id),
             )
-        return code, expires_at
+            for _ in range(CODE_ISSUE_ATTEMPTS):
+                code = f"{secrets.randbelow(1_000_000):06d}"
+                try:
+                    c.execute(
+                        """INSERT INTO pending_codes
+                           (code, channel, channel_user_id, user_handle,
+                            requested_trust_level, expires_at) VALUES (?,?,?,?,?,?)""",
+                        (
+                            code,
+                            channel,
+                            channel_user_id,
+                            user_handle,
+                            requested_trust_level,
+                            expires_at,
+                        ),
+                    )
+                except sqlite3.IntegrityError:
+                    # Code already pending for someone else — never clobber it,
+                    # or their code would silently pair this request instead.
+                    continue
+                return code, expires_at
+        raise PairingCodeSpaceExhausted(
+            f"no free pairing code after {CODE_ISSUE_ATTEMPTS} attempts; too many codes are pending"
+        )
 
     def confirm_code(self, code: str) -> PairingRecord | None:
         with _conn() as c:

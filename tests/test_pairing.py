@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import secrets
 import time
 
-from glc.security.pairing import CODE_TTL_SECONDS, PairingStore
+import pytest
+
+from glc.security.pairing import CODE_TTL_SECONDS, PairingCodeSpaceExhausted, PairingStore
 
 
 def test_issue_code_is_six_digits():
@@ -71,3 +74,78 @@ def test_code_collision_replaces_pending():
     # the user shouldn't have to remember which old code is live).
     if code1 != code2:
         assert store.confirm_code(code2) is not None
+
+
+def _fixed_candidates(monkeypatch, *values: int):
+    """Force secrets.randbelow to hand out `values` in order, repeating the
+    last one forever so retry loops stay deterministic."""
+    remaining = list(values)
+
+    def fake_randbelow(_n: int) -> int:
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+    monkeypatch.setattr(secrets, "randbelow", fake_randbelow)
+
+
+def test_colliding_candidate_does_not_steal_another_users_pending_code(monkeypatch):
+    # Both users draw 123456 first; the second issuance must retry instead of
+    # overwriting U1's pending row, which would hand U1's code to U2.
+    _fixed_candidates(monkeypatch, 123456, 123456, 654321)
+    store = PairingStore()
+
+    code1, _ = store.issue_code("slack", "U1", "one")
+    code2, _ = store.issue_code("slack", "U2", "two")
+
+    assert code1 == "123456"
+    assert code2 == "654321"
+
+    rec1 = store.confirm_code(code1)
+    assert rec1 is not None
+    assert rec1.channel_user_id == "U1"
+
+    rec2 = store.confirm_code(code2)
+    assert rec2 is not None
+    assert rec2.channel_user_id == "U2"
+
+
+def test_reissue_for_same_user_still_replaces_pending(monkeypatch):
+    _fixed_candidates(monkeypatch, 111111, 222222)
+    store = PairingStore()
+
+    code1, _ = store.issue_code("slack", "U1")
+    code2, _ = store.issue_code("slack", "U1")
+
+    assert code1 != code2
+    assert store.confirm_code(code1) is None
+    rec = store.confirm_code(code2)
+    assert rec is not None
+    assert rec.channel_user_id == "U1"
+
+
+def test_expired_colliding_code_is_reclaimed(monkeypatch):
+    _fixed_candidates(monkeypatch, 424242)
+    store = PairingStore()
+    code1, _ = store.issue_code("slack", "U1")
+
+    real_time = time.time
+    monkeypatch.setattr(time, "time", lambda: real_time() + CODE_TTL_SECONDS + 1)
+
+    code2, _ = store.issue_code("slack", "U2")
+    assert code2 == code1
+    rec = store.confirm_code(code2)
+    assert rec is not None
+    assert rec.channel_user_id == "U2"
+
+
+def test_exhausted_code_space_fails_explicitly(monkeypatch):
+    _fixed_candidates(monkeypatch, 999999)
+    store = PairingStore()
+    store.issue_code("slack", "U1")
+
+    with pytest.raises(PairingCodeSpaceExhausted):
+        store.issue_code("slack", "U2")
+
+    # U1's live code survives the failed issuance.
+    rec = store.confirm_code("999999")
+    assert rec is not None
+    assert rec.channel_user_id == "U1"
