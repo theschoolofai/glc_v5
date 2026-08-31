@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from glc.channels import registry
-from glc.channels.agent_bridge import S16AgentBridge
+from glc.channels.agent_bridge import AgentBridgeError, S16AgentBridge
 from glc.channels.envelope import ChannelMessage, ChannelReply
 from glc.routes.channels import _verified_identity
 
@@ -69,6 +69,40 @@ async def test_http_bridge_preserves_the_shared_envelope_contract():
     ))
     assert reply.text == "agent result" and reply.thread_id == "topic-7"
     assert seen == {"path": "/v1/agent/channel-messages", "auth": "Bearer shared"}
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_http_bridge_fails_closed_without_shared_token(monkeypatch):
+    monkeypatch.delenv("GLC_S16_BRIDGE_TOKEN", raising=False)
+    called = False
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        body = __import__("json").loads(request.content)
+        return httpx.Response(200, json={
+            "channel": body["channel"],
+            "channel_user_id": body["channel_user_id"],
+            "text": "agent result",
+            "attachments": [],
+            "voice_audio_ref": None,
+            "thread_id": body["thread_id"],
+        })
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://s16")
+    bridge = S16AgentBridge("http://s16", client=client)
+    with pytest.raises(AgentBridgeError, match="GLC_S16_BRIDGE_TOKEN"):
+        await bridge.handle(ChannelMessage(
+            channel="telegram",
+            channel_user_id="42",
+            user_handle="rohan",
+            text="hello",
+            thread_id="topic-7",
+            trust_level="owner_paired",
+            arrived_at=datetime.now(UTC),
+        ))
+    assert called is False
     await client.aclose()
 
 
