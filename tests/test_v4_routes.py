@@ -329,6 +329,42 @@ def test_by_principal_is_a_superset_of_by_agent(app_client):
     assert {"cache_hits", "tokens_saved", "dollars_saved"} <= set(row)
 
 
+async def test_vision_forwards_every_principal_dimension(monkeypatch):
+    """/v1/vision builds its own inner ChatRequest, so the principal has to
+    survive that hop or the call is billed to nobody.
+
+    Spied at the seam rather than over HTTP: the assertion is about what
+    `vision()` hands to `chat()`, and no provider needs to be reachable to
+    settle it.
+    """
+    from glc.llm_schemas import VisionRequest
+    from glc.routes import chat as C
+
+    seen: list = []
+
+    async def _spy(inner, request):
+        seen.append(inner)
+        return {"ok": True}
+
+    monkeypatch.setattr(C, "chat", _spy)
+
+    req = VisionRequest(
+        image="data:image/png;base64,AAAA",
+        prompt="what is in this image",
+        tenant="acme",
+        project="p1",
+        user="u1",
+        agent="a1",
+        session="s1",
+    )
+    assert await C.vision(req, None) == {"ok": True}
+
+    assert len(seen) == 1
+    assert M.Principal.from_request(seen[0]) == M.Principal(
+        tenant="acme", project="p1", user="u1", agent="a1", session="s1"
+    )
+
+
 # ── cache + introspection ───────────────────────────────────────────────────
 
 
