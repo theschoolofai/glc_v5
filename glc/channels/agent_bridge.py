@@ -28,12 +28,17 @@ class S16AgentBridge:
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.base_url = (base_url or os.getenv("S16_BASE_URL", "http://127.0.0.1:8113")).rstrip("/")
-        self.token = token if token is not None else os.getenv("GLC_S16_BRIDGE_TOKEN", "")
+        raw_token = token if token is not None else os.getenv("GLC_S16_BRIDGE_TOKEN", "")
+        self.token = raw_token.strip()
         self._client = client or httpx.AsyncClient(timeout=float(os.getenv("GLC_S16_TIMEOUT", "180")))
         self._owns_client = client is None
 
     async def handle(self, message: ChannelMessage) -> ChannelReply:
-        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        if not self.token:
+            raise AgentBridgeError(
+                "GLC_S16_BRIDGE_TOKEN is required before forwarding channel messages to S16"
+            )
+        headers = {"Authorization": f"Bearer {self.token}"}
         try:
             response = await self._client.post(
                 f"{self.base_url}/v1/agent/channel-messages",
