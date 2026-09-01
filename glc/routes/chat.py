@@ -1135,6 +1135,12 @@ async def vision(req: VisionRequest, request: Request):
         ),
         agent=req.agent,
         session=req.session,
+        # The inner ChatRequest is the only thing the meter and the budget
+        # gate ever see, so a dimension dropped here is spend attributed to
+        # nobody and a ceiling on it that never binds.
+        tenant=req.tenant,
+        project=req.project,
+        user=req.user,
     )
     return await chat(inner, request)
 
