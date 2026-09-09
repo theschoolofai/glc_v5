@@ -40,8 +40,12 @@ def _normalize_path_for_glob(s: str) -> str:
     """Expand ``~`` and normalize separators so a rule written as
     ``~/Documents/**`` also matches the equivalent absolute path on the host
     (e.g. ``/Users/x/Documents/...``). Without this, spelling the same file
-    absolutely slips past a tilde-based deny rule."""
-    return os.path.expanduser(s).replace("\\", "/")
+    absolutely slips past a tilde-based deny rule.
+
+    ``normpath`` collapses ``.`` and ``..`` for the same reason: without it,
+    ``~/Downloads/../Documents/taxes.pdf`` names the very same file and slips
+    past ``~/Documents/**``."""
+    return os.path.normpath(os.path.expanduser(s).replace("\\", "/")).replace("\\", "/")
 
 
 def _matches_glob(value: Any, pattern: str) -> bool:
