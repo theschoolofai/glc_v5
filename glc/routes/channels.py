@@ -230,6 +230,14 @@ async def channel_webhook_verify(name: str, request: Request):
     token = params.get("hub.verify_token", "")
     challenge = params.get("hub.challenge", "")
     expected = os.environ.get(f"{name.upper()}_VERIFY_TOKEN", "")
+    # Fail closed when the channel has no verify token configured. Otherwise
+    # both sides are "" and compare_digest("", "") lets any anonymous caller
+    # complete Meta's subscription handshake. Same guard as
+    # whatsapp.adapter.verify_meta_signature, which already does `if not secret`.
+    # No detail on the response: an unauthenticated caller should not learn
+    # whether the miss was a wrong token or an unset one.
+    if not expected:
+        raise HTTPException(status_code=403)
     if mode == "subscribe" and hmac.compare_digest(token, expected):
         return PlainTextResponse(challenge)
     raise HTTPException(status_code=403)
