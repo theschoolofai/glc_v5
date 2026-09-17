@@ -67,7 +67,19 @@ async def test_off_asks_for_the_lowest_level_on_a_level_model(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["gemini-2.5-flash-lite", "gemini-2.0-flash"])
+@pytest.mark.parametrize("model", ["gemini-3.5-flash", "gemini-3.6-flash", "gemini-4-pro"])
+async def test_off_reaches_a_model_published_after_this_list(monkeypatch, model):
+    """A named-release list cannot know next quarter's model. gemini-3.5-flash
+    fell through to "no thinking knob", so "off" sent nothing and it kept
+    thinking: 1600-token researcher replies came back cut off mid-JSON."""
+    seen = _capture(monkeypatch)
+    out = await _provider(model).chat([{"role": "user", "content": "hi"}], reasoning="off", max_tokens=1600)
+    assert seen[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert out["reasoning_applied"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-2.0-flash"])
 async def test_off_stays_silent_for_a_model_with_no_thinking_knob(monkeypatch, model):
     seen = _capture(monkeypatch)
     out = await _provider(model).chat([{"role": "user", "content": "hi"}], reasoning="off")
