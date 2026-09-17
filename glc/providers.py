@@ -841,7 +841,19 @@ class GeminiProvider(BaseProvider):
                 body["generationConfig"]["responseMimeType"] = "application/json"
 
         reasoning_applied = False
-        if reasoning and reasoning != "off":
+        if reasoning == "off":
+            # Emitting nothing does not stop a Gemini thinking model: 2.5-flash
+            # thinks by default and its thoughts count against maxOutputTokens,
+            # so replies were cut off mid-answer (finishReason MAX_TOKENS).
+            knob = _gemini_thinking_knob(m)
+            if knob == "budget":
+                body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+                reasoning_applied = True
+            elif knob == "level":
+                # Level models cannot switch thinking off; ask for the least.
+                body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
+                reasoning_applied = True
+        elif reasoning:
             knob = _gemini_thinking_knob(m)
             if knob == "level":
                 body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": reasoning}
