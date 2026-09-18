@@ -841,7 +841,19 @@ class GeminiProvider(BaseProvider):
                 body["generationConfig"]["responseMimeType"] = "application/json"
 
         reasoning_applied = False
-        if reasoning and reasoning != "off":
+        if reasoning == "off":
+            # Emitting nothing does not stop a Gemini thinking model: 2.5-flash
+            # thinks by default and its thoughts count against maxOutputTokens,
+            # so replies were cut off mid-answer (finishReason MAX_TOKENS).
+            knob = _gemini_thinking_knob(m)
+            if knob == "budget":
+                body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+                reasoning_applied = True
+            elif knob == "level":
+                # Level models cannot switch thinking off; ask for the least.
+                body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
+                reasoning_applied = True
+        elif reasoning:
             knob = _gemini_thinking_knob(m)
             if knob == "level":
                 body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": reasoning}
@@ -929,12 +941,17 @@ def _gemini_thinking_knob(model: str) -> str | None:
         return None
     if "flash-lite" in m:
         return None
-    if "2.5-pro" in m or "3-pro" in m or "3.1-pro" in m:
-        return "level"
-    if "3-flash" in m or "3.1-flash" in m:
-        return "level"  # 3.x flash (non-lite) supports thinkingLevel
     if "2.5-flash" in m:
         return "budget"
+    if "2.5-pro" in m:
+        return "level"
+    # Every 3.x-and-later flash/pro (non-lite) thinks and takes thinkingLevel.
+    # Naming each release meant a model published after this list shipped fell
+    # through to None, so `reasoning: "off"` sent nothing and it kept thinking:
+    # measured on gemini-3.5-flash, whose replies were cut off mid-JSON.
+    version = re.search(r"gemini-(\d+)(?:\.(\d+))?-(flash|pro)", m)
+    if version and int(version.group(1)) >= 3:
+        return "level"
     return None
 
 
